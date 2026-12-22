@@ -18,6 +18,7 @@ type Session = {
 type Todo = {
   content: string
   status: string
+  order?: number
 }
 
 type ToolContent = {
@@ -88,9 +89,16 @@ function todoIcon(status: string): { mark: string; color: "status-success" | "st
   return { mark: "○", color: "text-weaker" }
 }
 
+type TodoEntry = Todo & { order?: number }
+
 function parseMessages(messages: Message[]) {
-  let todos: Todo[] = []
+  // todowrite rewrites the whole list on every call. Replay snapshots in order
+  // so each task keeps its first-seen position, latest status, and completion order.
+  const order: string[] = []
+  const latest = new Map<string, TodoEntry>()
+  let completedCount = 0
   const activeTools: string[] = []
+
   for (const m of messages ?? []) {
     for (const c of m.content ?? []) {
       if (c.type !== "tool") continue
@@ -98,14 +106,26 @@ function parseMessages(messages: Message[]) {
       const st = c.state
       if (name === "todowrite") {
         const list = st?.metadata?.todos ?? st?.input?.todos
-        if (Array.isArray(list) && list.length) todos = list
+        if (Array.isArray(list)) {
+          for (const t of list) {
+            const key = t.content
+            if (!latest.has(key)) order.push(key)
+            const prev = latest.get(key)
+            const justCompleted = prev && prev.status !== "completed" && t.status === "completed"
+            const seq = justCompleted ? ++completedCount : prev?.order
+            latest.set(key, { ...t, order: seq })
+          }
+        }
       }
       if (st?.status === "running" && (name === "task" || name === "agent")) {
         activeTools.push(st.input?.description ?? st.input?.subagent_type ?? name)
       }
     }
   }
-  return { todos, activeTools }
+  return {
+    todos: order.map((k) => latest.get(k)!),
+    activeTools,
+  }
 }
 
 function buildFamily(routed: Session, all: Session[], messagesOf: (s: Session) => Message[]): TaskNode {
@@ -246,18 +266,43 @@ export default plugin.defineWindow((ctx) => {
 
           // Per-agent progress + todos
           todos.length > 0
-            ? ui.col({ w: "full", gap: 4, pl: 11, pr: 2 }, [
+            ? ui.col({ w: "full", gap: 5, pl: 11, pr: 2 }, [
+                ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
+                  ui.text("Tasks", { size: 10, weight: "semibold", color: "text-muted" }),
+                  ui.text(`${done}/${todos.length}`, {
+                    size: 10,
+                    weight: "semibold",
+                    color: done === todos.length ? "status-success" : "text-weak",
+                    tabular: true,
+                  }),
+                ]),
                 ui.progressBar({ value: pct, max: 100, height: 4, tone: done === todos.length ? "success" : "accent" }),
                 ...todos.map((t) => {
                   const ic = todoIcon(t.status)
-                  return ui.row({ w: "full", gap: 7, align: "center", py: 1 }, [
-                    ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
-                    ui.text(t.content, {
-                      size: 11,
-                      color: t.status === "completed" ? "text-weaker" : "text-base",
-                      truncate: true,
-                    }),
-                  ])
+                  const active = t.status === "in_progress"
+                  return ui.row(
+                    {
+                      w: "full",
+                      gap: 7,
+                      align: "center",
+                      px: active ? 6 : 2,
+                      py: 3,
+                      radius: 5,
+                      fill: active ? "accent-subtle" : undefined,
+                    },
+                    [
+                      ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
+                      ui.text(t.content, {
+                        size: 11,
+                        weight: active ? "medium" : "regular",
+                        color: t.status === "completed" ? "text-weaker" : "text-base",
+                        truncate: true,
+                      }),
+                      t.order && t.status === "completed"
+                        ? ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true })
+                        : null,
+                    ],
+                  )
                 }),
               ])
             : null,
@@ -311,7 +356,9 @@ export default plugin.defineWindow((ctx) => {
               truncate: true,
             }),
             ui.badge({
-              text: attention ? `${attention} attention` : `${subagents} subagents`,
+              text: attention
+                ? `${attention} attention`
+                : `${subagents} subagent${subagents === 1 ? "" : "s"}`,
               variant: attention ? "warning" : "accent",
             }),
           ]),

@@ -9,7 +9,8 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 ## Features
 
 - **Scoped to the active session**: only the routed task's parent → child subagent tree (`parentId` branch)
-- **Per-agent task lists**: every subagent's own latest `todowrite` todos (`✓ / ● / ○`), progress bar and `done/total` badge — not just one global list
+- **Per-agent task lists**: every subagent's own `todowrite` todos (`✓ / ● / ○`), progress bar and `done/total` badge — not just one global list
+- **Sequential task tracking**: `todowrite` snapshots are replayed in order, so tasks keep their original order, live `○ → ● → ✓` transitions and completion sequence (`#1`, `#2`, ...)
 - Live status per card: `working`, `permission`, `input`, `error`, `idle`, with a color-coded left accent bar
 - **Summary header**: task title, attention count and overall task progress bar
 - **Running tools**: active subagent tool calls
