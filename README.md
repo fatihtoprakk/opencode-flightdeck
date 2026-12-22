@@ -2,16 +2,17 @@
 
 **Live mission control for your OpenCode Desktop sessions and subagents.**
 
-Flight Deck adds a **Flight Deck** tab to the right side panel of OpenCode Desktop (next to Review, Browser and Terminal). It shows every open session and its child subagent sessions as a live tree, with status badges, so you can see what is working, what is waiting for permission, and jump straight to any session.
+Flight Deck adds a **Flight Deck** tab to the right side panel of OpenCode Desktop (next to Review, Browser and Terminal). It focuses on **the current task only**: the routed session, its child subagent tree, running subagent tool calls, and the session's latest task list (`todowrite` todos) — no global 500-session dump.
 
 Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.toml`, contract `1.22`). Not compatible with the legacy Electron `.cjs` GUI plugins.
 
 ## Features
 
-- Parent → child tree of sessions and subagents (`parentId` hierarchy)
+- **Scoped to the active session**: only the routed task's parent → child subagent tree (`parentId` branch)
 - Live status per row: `working`, `permission`, `input`, `error`, `idle`
-- Summary bar: active count, attention count, total sessions and subagents
-- Click any row to focus that session in a tab (works across connected servers)
+- **Task list**: the session's latest `todowrite` todos with `✓ / ● / ○` status and `done/total` counter
+- **Running tools**: active subagent tool calls
+- Click any row to focus that subagent session in a tab
 - Accessible from three places:
   - **"+"** button → New tab view / session panel menu
   - Side panel tab strip
@@ -22,13 +23,17 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 ## Screenshot
 
 ```
-Flight Deck                                    [2 active]
-4 sessions · 2 subagents
-────────────────────────────────────────────────
-● opencode / OpenCode Desktop sub agent plugin  [working]
-  └ ● explore: read-only search                 [working]
-  └ ◐ general: build plugin                     [permission]
-○ corp.optimist.agency — wp-cli fix             [idle]
+opencode / OpenCode Desktop sub agent plugin     [2 subagents]
+3 sessions · 2 subagents · 3/4 tasks
+Subagents
+● opencode / OpenCode Desktop sub agent plugin   [working]
+  └ ● explore: read-only search                  [working]
+  └ ◐ general: build plugin                      [permission]
+Tasks                                            [3/4]
+✓ SSH erişimini doğrula
+✓ Plugin kodunu yaz
+● Tip kontrolü ve yayın
+○ GitHub ve GitLab'a push et
 ```
 
 ## Install
@@ -63,9 +68,10 @@ opencode-desktop --plugin-index
 
 ## How it works
 
-- `Sessions.List()` provides sessions, `parentId`, `busy`, `status`, `agent` and `modelId` from the Desktop host.
-- `Sessions.Changed`, `Tabs.Changed`, `Server.OnEvent("session.", { allServers: true })` and `Server.OnEvent("permission.", ...)` invalidate the memoized render.
-- `view.Memo` + `ui.virtualList` keep idle frames free of JS calls and scale to many sessions.
+- `Sessions.Routed()` + `Sessions.List()` build only the active task's `parentId` branch.
+- `Server.RequestAsync("GET", "/api/session/:id/message")` reads the session's latest `todowrite` tool state (`metadata.todos` / `input.todos`) and running `task`/`agent` tool calls.
+- `Sessions.Changed`, `Tabs.Changed`, and `Server.OnEvent("session." | "permission." | "message." | "tool.", { allServers: true })` invalidate the memoized render.
+- `view.Memo` + `ui.virtualList` keep idle frames free of JS calls.
 - Clicking a row calls `Tabs.Open({ server, sessionId, focus: true })`.
 
 ## License
