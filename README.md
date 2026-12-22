@@ -37,6 +37,14 @@ Flight Deck answers them at a glance — in the side panel, without leaving the 
 - Dark/light theme aware via semantic color tokens
 - **No privileged capabilities** — read-only UI: no `server-write`, no `network`, no `process`
 
+## Screenshots
+
+![Flight Deck side panel](docs/panel.png)
+
+*Open it from the `+` menu in the side panel:*
+
+![Flight Deck in the New tab view](docs/new-tab.png)
+
 ## Preview
 
 ```
