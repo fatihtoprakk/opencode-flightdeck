@@ -1,0 +1,10 @@
+#:schema ../plugin.schema.json
+id = "flightdeck"
+name = "Flight Deck"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Live mission control for OpenCode Desktop sessions and subagents"
+authors = ["Fatih Toprak <fatihtoprakk@gmail.com>"]
+homepage = "https://github.com/fatihtoprakk/opencode-flightdeck"
+license = "MIT"

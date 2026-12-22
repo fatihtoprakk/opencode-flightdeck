@@ -1,0 +1,34 @@
+{
+  "name": "opencode-flightdeck",
+  "version": "0.1.0",
+  "description": "Live mission control for OpenCode Desktop sessions and subagents",
+  "type": "module",
+  "license": "MIT",
+  "author": "Fatih Toprak <fatihtoprakk@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fatihtoprakk/opencode-flightdeck.git"
+  },
+  "homepage": "https://github.com/fatihtoprakk/opencode-flightdeck#readme",
+  "bugs": "https://github.com/fatihtoprakk/opencode-flightdeck/issues",
+  "keywords": [
+    "opencode",
+    "opencode-desktop",
+    "plugin",
+    "gui",
+    "subagents",
+    "tasks",
+    "sidebar"
+  ],
+  "exports": {
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "gui",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "strict": false,
+    "lib": ["ES2022"],
+    "types": [],
+    "baseUrl": "/Applications/OpenCode.app/Contents/Resources/plugin-types",
+    "paths": {
+      "@opencode/plugin": ["./types/plugin.d.ts"],
+      "@opencode/ui": ["./types/ui.d.ts"]
+    }
+  },
+  "include": [
+    "/Applications/OpenCode.app/Contents/Resources/plugin-types/opencode.d.ts",
+    "gui/init.ts"
+  ]
+}
