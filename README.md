@@ -13,6 +13,7 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 - **Sequential task tracking**: `todowrite` snapshots are replayed in order, so tasks keep their original order, live `○ → ● → ✓` transitions and completion sequence (`#1`, `#2`, ...)
 - Live status per card: `working`, `permission`, `input`, `error`, `idle`, with a color-coded left accent bar
 - **Summary header**: task title, attention count and overall task progress bar
+- **Token & cost tracking**: each session/subagent card shows cumulative tokens (`in`, `out`, `cache`) and cost when non-zero; header sums the whole task family
 - **Running tools**: active subagent tool calls
 - Click any card to focus that subagent session in a tab
 - Accessible from three places:

@@ -21,6 +21,18 @@ type Todo = {
   order?: number
 }
 
+type Tokens = {
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: { read?: number; write?: number }
+}
+
+type SessionStats = {
+  tokens: Tokens
+  cost: number
+}
+
 type ToolContent = {
   type?: string
   name?: string
@@ -88,6 +100,23 @@ function todoIcon(status: string): { mark: string; color: "status-success" | "st
   if (status === "completed") return { mark: "✓", color: "status-success" }
   if (status === "in_progress") return { mark: "●", color: "status-info" }
   return { mark: "○", color: "text-weaker" }
+}
+
+function fmtTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0"
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`
+  return String(Math.round(n))
+}
+
+function tokenParts(t: Tokens | undefined) {
+  const input = t?.input ?? 0
+  const output = t?.output ?? 0
+  const reason = t?.reasoning ?? 0
+  const cacheRead = t?.cache?.read ?? 0
+  const cacheWrite = t?.cache?.write ?? 0
+  const total = input + output + reason + cacheRead + cacheWrite
+  return { input, output, reason, cacheRead, cacheWrite, total }
 }
 
 type TodoEntry = Todo & { order?: number }
@@ -206,12 +235,51 @@ export default plugin.defineWindow((ctx) => {
   const messageCache = new Map<string, { version: number; messages: Message[] }>()
   const pending = new Set<string>()
 
-  const refresh = () => changed.Fire()
+  // Cumulative token/cost per session id, from GET /api/session (one request covers all servers' list).
+  let stats = new Map<string, SessionStats>()
+  let statsAt = 0
+  let statsPending = false
+
+  const refreshStats = () => {
+    if (statsPending) return
+    const now = Date.now()
+    if (now - statsAt < 1500) return
+    statsAt = now
+    statsPending = true
+    task.spawn(async () => {
+      try {
+        const r = await Server.RequestAsync("GET", "/api/session")
+        const list = r.ok
+          ? Array.isArray(r.json)
+            ? r.json
+            : Array.isArray(r.json?.data)
+              ? r.json.data
+              : null
+          : null
+        if (list) {
+          const next = new Map<string, SessionStats>()
+          for (const x of list) {
+            if (x?.id && x.tokens) next.set(x.id, { tokens: x.tokens as Tokens, cost: x.cost ?? 0 })
+          }
+          stats = next
+          changed.Fire()
+        }
+      } finally {
+        statsPending = false
+      }
+    })
+  }
+
+  const refresh = () => {
+    refreshStats()
+    changed.Fire()
+  }
   Sessions.Changed.Connect(refresh)
   Server.OnEvent("session.", { allServers: true }).Connect(refresh)
   Server.OnEvent("permission.", { allServers: true }).Connect(refresh)
   Server.OnEvent("message.", { allServers: true }).Connect(refresh)
   Server.OnEvent("tool.", { allServers: true }).Connect(refresh)
+  refreshStats()
 
   const openSession = (s: Session) => {
     const { Tabs } = ctx.services
@@ -259,8 +327,13 @@ export default plugin.defineWindow((ctx) => {
     const accent = STATUS_COLOR[kind]
     const isSub = entry.depth > 0
     const pct = todos.length ? (done / todos.length) * 100 : 0
+    const st = stats.get(s.id)
+    const tp = tokenParts(st?.tokens)
 
-    return view.Memo(`fd-card-${s.id}`, `${version}:${s.version ?? 0}:${todos.length}:${done}`, () =>
+    return view.Memo(
+      `fd-card-${s.id}`,
+      `${version}:${s.version ?? 0}:${todos.length}:${done}:${tp.total}:${Math.round((st?.cost ?? 0) * 1000)}`,
+      () =>
       ui.col(
         {
           w: "full",
@@ -287,8 +360,8 @@ export default plugin.defineWindow((ctx) => {
             ui.badge({ text: STATUS_LABEL[kind], variant: STATUS_BADGE[kind] }),
           ]),
 
-          // Meta line: agent / model / task count
-          ui.row({ w: "full", gap: 8, pl: 11 }, [
+          // Meta line: agent / model / task count / tokens
+          ui.row({ w: "full", gap: 8, pl: 11, align: "center" }, [
             ui.text(s.agent ?? (isSub ? "subagent" : "session"), {
               size: 10,
               color: "text-weaker",
@@ -297,7 +370,19 @@ export default plugin.defineWindow((ctx) => {
             todos.length
               ? ui.badge({ text: `${done}/${todos.length} tasks`, variant: done === todos.length ? "success" : "neutral" })
               : null,
+            tp.total > 0
+              ? ui.badge({ text: `${fmtTokens(tp.total)} tok`, variant: "subtle", mono: true })
+              : null,
+            st && st.cost > 0 ? ui.text(`$${st.cost.toFixed(3)}`, { size: 10, color: "text-faint", tabular: true }) : null,
           ]),
+
+          // Token breakdown
+          tp.total > 0
+            ? ui.text(
+                `in ${fmtTokens(tp.input)} · out ${fmtTokens(tp.output)} · cache ${fmtTokens(tp.cacheRead)}${tp.cacheWrite ? ` · cache write ${fmtTokens(tp.cacheWrite)}` : ""}`,
+                { size: 10, color: "text-faint", pl: 11, truncate: true },
+              )
+            : null,
 
           // Per-agent progress + todos
           todos.length > 0
@@ -375,7 +460,16 @@ export default plugin.defineWindow((ctx) => {
       return st === "permission" || st === "question" || st === "error"
     }).length
     const pct = total ? (done / total) * 100 : 0
-    const version = `${props.sessionId ?? ""}:${routed.id}:${routed.version ?? 0}:${changed.Version()}:${rows.length}:${total}:${done}:${attention}`
+    let totalTokens = 0
+    let totalCost = 0
+    for (const r of rows) {
+      const st = stats.get(r.node.session.id)
+      if (st) {
+        totalTokens += tokenParts(st.tokens).total
+        totalCost += st.cost
+      }
+    }
+    const version = `${props.sessionId ?? ""}:${routed.id}:${routed.version ?? 0}:${changed.Version()}:${rows.length}:${total}:${done}:${attention}:${totalTokens}:${Math.round(totalCost * 1000)}`
 
     return view.Memo("fd-panel", version, () =>
       ui.col({ w: "full", h: "full", fill: "bg-base", gap: 10, pad: 12 }, [
@@ -402,6 +496,17 @@ export default plugin.defineWindow((ctx) => {
                   ui.text(`${done}/${total}`, { size: 10, weight: "semibold", color: "text-weak", tabular: true }),
                 ]),
                 ui.progressBar({ value: pct, max: 100, height: 5, tone: done === total ? "success" : "accent" }),
+              ])
+            : null,
+          totalTokens > 0
+            ? ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
+                ui.row({ gap: 6, align: "center" }, [
+                  ui.text("Tokens burned", { size: 10, color: "text-weaker" }),
+                  ui.badge({ text: fmtTokens(totalTokens), variant: "subtle", mono: true }),
+                ]),
+                totalCost > 0
+                  ? ui.text(`$${totalCost.toFixed(4)}`, { size: 10, color: "text-faint", tabular: true })
+                  : null,
               ])
             : null,
         ]),
