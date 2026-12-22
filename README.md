@@ -9,10 +9,11 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 ## Features
 
 - **Scoped to the active session**: only the routed task's parent → child subagent tree (`parentId` branch)
-- Live status per row: `working`, `permission`, `input`, `error`, `idle`
-- **Task list**: the session's latest `todowrite` todos with `✓ / ● / ○` status and `done/total` counter
+- **Per-agent task lists**: every subagent's own latest `todowrite` todos (`✓ / ● / ○`), progress bar and `done/total` badge — not just one global list
+- Live status per card: `working`, `permission`, `input`, `error`, `idle`, with a color-coded left accent bar
+- **Summary header**: task title, attention count and overall task progress bar
 - **Running tools**: active subagent tool calls
-- Click any row to focus that subagent session in a tab
+- Click any card to focus that subagent session in a tab
 - Accessible from three places:
   - **"+"** button → New tab view / session panel menu
   - Side panel tab strip
@@ -23,17 +24,22 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 ## Screenshot
 
 ```
-opencode / OpenCode Desktop sub agent plugin     [2 subagents]
-3 sessions · 2 subagents · 3/4 tasks
-Subagents
-● opencode / OpenCode Desktop sub agent plugin   [working]
-  └ ● explore: read-only search                  [working]
-  └ ◐ general: build plugin                      [permission]
-Tasks                                            [3/4]
-✓ SSH erişimini doğrula
-✓ Plugin kodunu yaz
-● Tip kontrolü ve yayın
-○ GitHub ve GitLab'a push et
+┌─ opencode / OpenCode Desktop sub agent plugin ── [2 subagents] ─┐
+│ Task progress                                            3/4   │
+│ ███████████████████████████░░░░░░░░░                           │
+└─────────────────────────────────────────────────────────────────┘
+Subagents & tasks
+│ ● Opencode Desktop sub agent plugin          [working]  3/4 tasks
+│   █████████████████████░░░░░
+│   ✓ SSH erişimini doğrula
+│   ✓ Plugin kodunu yaz
+│   ● Tip kontrolü ve yayın
+│   ○ GitHub ve GitLab'a push et
+│   └ ● explore: read-only search              [working]  2/3 tasks
+│       ██████████████░░░░░░░░
+│       ✓ Repo tara
+│       ● Dosyaları oku
+│       ○ Özet çıkar
 ```
 
 ## Install

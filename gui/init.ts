@@ -27,7 +27,6 @@ type ToolContent = {
     status?: string
     input?: { todos?: Todo[]; description?: string; prompt?: string; subagent_type?: string }
     metadata?: { todos?: Todo[] }
-    output?: string
   }
 }
 
@@ -39,6 +38,8 @@ type Message = {
 type TaskNode = {
   session: Session
   children: TaskNode[]
+  todos: Todo[]
+  activeTools: string[]
 }
 
 type StatusKind = "busy" | "permission" | "question" | "error" | "idle"
@@ -77,7 +78,7 @@ function statusOf(s: Session): StatusKind {
 
 function shortTitle(title: string | undefined, id: string): string {
   const t = (title ?? "").trim()
-  if (t) return t.length > 58 ? `${t.slice(0, 55)}...` : t
+  if (t) return t.length > 54 ? `${t.slice(0, 51)}...` : t
   return id.slice(0, 8)
 }
 
@@ -87,17 +88,9 @@ function todoIcon(status: string): { mark: string; color: "status-success" | "st
   return { mark: "○", color: "text-weaker" }
 }
 
-function todoBadge(status: string): "success" | "accent" | "neutral" {
-  if (status === "completed") return "success"
-  if (status === "in_progress") return "accent"
-  return "neutral"
-}
-
-// Extract the latest todowrite list and any active subagent tool calls from a session's messages.
 function parseMessages(messages: Message[]) {
   let todos: Todo[] = []
-  const activeTools: Array<{ label: string; status: string }> = []
-
+  const activeTools: string[] = []
   for (const m of messages ?? []) {
     for (const c of m.content ?? []) {
       if (c.type !== "tool") continue
@@ -108,18 +101,24 @@ function parseMessages(messages: Message[]) {
         if (Array.isArray(list) && list.length) todos = list
       }
       if (st?.status === "running" && (name === "task" || name === "agent")) {
-        const label = st.input?.description ?? st.input?.subagent_type ?? name
-        activeTools.push({ label, status: st.status })
+        activeTools.push(st.input?.description ?? st.input?.subagent_type ?? name)
       }
     }
   }
   return { todos, activeTools }
 }
 
-function buildFamily(routed: Session, all: Session[]): TaskNode[] {
+function buildFamily(routed: Session, all: Session[], messagesOf: (s: Session) => Message[]): TaskNode {
   const byId = new Map<string, TaskNode>()
-  for (const s of all) byId.set(s.id, { session: s, children: [] })
-  const root = byId.get(routed.id) ?? { session: routed, children: [] }
+  for (const s of all) {
+    const { todos, activeTools } = parseMessages(messagesOf(s))
+    byId.set(s.id, { session: s, children: [], todos, activeTools })
+  }
+  const root = byId.get(routed.id) ?? {
+    session: routed,
+    children: [],
+    ...parseMessages(messagesOf(routed)),
+  }
   byId.set(routed.id, root)
 
   for (const node of byId.values()) {
@@ -128,7 +127,6 @@ function buildFamily(routed: Session, all: Session[]): TaskNode[] {
     if (parent) parent.children.push(node)
   }
 
-  // Keep only the branch belonging to the routed session (or its root ancestor).
   let top = root
   const seen = new Set<string>()
   while (top.session.parentId && byId.has(top.session.parentId) && !seen.has(top.session.parentId)) {
@@ -136,7 +134,7 @@ function buildFamily(routed: Session, all: Session[]): TaskNode[] {
     top = byId.get(top.session.parentId)!
   }
   if (top !== root && !top.children.includes(root)) top.children.push(root)
-  return [top]
+  return top
 }
 
 function flatten(nodes: TaskNode[], depth = 0): Array<{ node: TaskNode; depth: number }> {
@@ -148,31 +146,41 @@ function flatten(nodes: TaskNode[], depth = 0): Array<{ node: TaskNode; depth: n
   return out
 }
 
+function countTodos(nodes: Array<{ node: TaskNode; depth: number }>) {
+  let total = 0
+  let done = 0
+  for (const { node } of nodes) {
+    total += node.todos.length
+    done += node.todos.filter((t) => t.status === "completed").length
+  }
+  return { total, done }
+}
+
 export default plugin.defineWindow((ctx) => {
-  const { Sessions, Server, Layout, Tabs } = ctx.services
+  const { Sessions, Server, Layout } = ctx.services
   const changed = ctx.CreateSignal()
   const messageCache = new Map<string, { version: number; messages: Message[] }>()
   const pending = new Set<string>()
 
   const refresh = () => changed.Fire()
   Sessions.Changed.Connect(refresh)
-  Tabs.Changed.Connect(refresh)
   Server.OnEvent("session.", { allServers: true }).Connect(refresh)
   Server.OnEvent("permission.", { allServers: true }).Connect(refresh)
   Server.OnEvent("message.", { allServers: true }).Connect(refresh)
   Server.OnEvent("tool.", { allServers: true }).Connect(refresh)
 
   const openSession = (s: Session) => {
+    const { Tabs } = ctx.services
     Tabs.Open({ server: s.serverId, sessionId: s.id, focus: true })
   }
 
-  // Synchronous cache read for render; kicks off async fetch once per version.
   const messagesOf = (s: Session): Message[] => {
     const version = s.version ?? s.messagesVersion ?? 0
     const hit = messageCache.get(s.id)
     if (hit && hit.version === version) return hit.messages
-    if (!pending.has(`${s.id}:${version}`)) {
-      pending.add(`${s.id}:${version}`)
+    const key = `${s.id}:${version}`
+    if (!pending.has(key)) {
+      pending.add(key)
       task.spawn(async () => {
         try {
           const res = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(s.id)}/message`)
@@ -181,17 +189,97 @@ export default plugin.defineWindow((ctx) => {
             changed.Fire()
           }
         } finally {
-          pending.delete(`${s.id}:${version}`)
+          pending.delete(key)
         }
       })
     }
     return hit?.messages ?? []
   }
 
+  const card = (view: any, entry: { node: TaskNode; depth: number }, version: string) => {
+    const s = entry.node.session
+    const todos = entry.node.todos
+    const done = todos.filter((t) => t.status === "completed").length
+    const kind = statusOf(s)
+    const accent = STATUS_COLOR[kind]
+    const isSub = entry.depth > 0
+    const pct = todos.length ? (done / todos.length) * 100 : 0
+
+    return view.Memo(`fd-card-${s.id}`, `${version}:${s.version ?? 0}:${todos.length}:${done}`, () =>
+      ui.col(
+        {
+          w: "full",
+          gap: 6,
+          ml: Math.min(entry.depth, 3) * 12,
+          pad: 10,
+          radius: 8,
+          fill: "surface-1",
+          border: "border-weak",
+          hover: "surface-hover",
+          onPress: view.Handler(() => openSession(s)),
+        },
+        [
+          // Title row + status
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.col({ w: 3, h: 22, radius: 2, fill: accent }),
+            isSub ? ui.text("└", { size: 11, color: "text-weaker" }) : null,
+            ui.text(shortTitle(s.title, s.id), {
+              size: 12,
+              weight: isSub ? "medium" : "semibold",
+              color: kind === "idle" ? "text-weak" : "text-strong",
+              truncate: true,
+            }),
+            ui.badge({ text: STATUS_LABEL[kind], variant: STATUS_BADGE[kind] }),
+          ]),
+
+          // Meta line: agent / model / task count
+          ui.row({ w: "full", gap: 8, pl: 11 }, [
+            ui.text(s.agent ?? (isSub ? "subagent" : "session"), {
+              size: 10,
+              color: "text-weaker",
+              noWrap: true,
+            }),
+            todos.length
+              ? ui.badge({ text: `${done}/${todos.length} tasks`, variant: done === todos.length ? "success" : "neutral" })
+              : null,
+          ]),
+
+          // Per-agent progress + todos
+          todos.length > 0
+            ? ui.col({ w: "full", gap: 4, pl: 11, pr: 2 }, [
+                ui.progressBar({ value: pct, max: 100, height: 4, tone: done === todos.length ? "success" : "accent" }),
+                ...todos.map((t) => {
+                  const ic = todoIcon(t.status)
+                  return ui.row({ w: "full", gap: 7, align: "center", py: 1 }, [
+                    ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
+                    ui.text(t.content, {
+                      size: 11,
+                      color: t.status === "completed" ? "text-weaker" : "text-base",
+                      truncate: true,
+                    }),
+                  ])
+                }),
+              ])
+            : null,
+
+          // Active tool calls of this agent
+          entry.node.activeTools.length > 0
+            ? ui.row({ w: "full", gap: 6, pl: 11 }, [
+                ui.text("◐", { size: 10, color: "status-info" }),
+                ui.text(entry.node.activeTools.join(", "), {
+                  size: 10,
+                  color: "status-info",
+                  truncate: true,
+                }),
+              ])
+            : null,
+        ],
+      ),
+    )
+  }
+
   const renderPanel = (view: any, props: any) => {
     const routed = Sessions.Routed()
-    const all = Sessions.List() ?? []
-
     if (!routed) {
       return view.Memo("fd-empty", changed.Version(), () =>
         ui.col({ w: "full", h: "full", align: "center", center: true, fill: "bg-base" }, [
@@ -200,27 +288,21 @@ export default plugin.defineWindow((ctx) => {
       )
     }
 
-    const family = buildFamily(routed, all)
-    const rows = flatten(family)
+    const root = buildFamily(routed, Sessions.List() ?? [], messagesOf)
+    const rows = flatten([root])
     const subagents = Math.max(0, rows.length - 1)
-
-    // Gather todos from the routed session (and its children), newest wins by updated.
-    const parsed = rows.map((r) => ({ ...parseMessages(messagesOf(r.node.session)), session: r.node.session }))
-    const todoOwner = [...parsed].reverse().find((p) => p.todos.length > 0)
-    const todos = todoOwner?.todos ?? []
-    const done = todos.filter((t) => t.status === "completed").length
-    const activeTools = parsed.flatMap((p) => p.activeTools)
+    const { total, done } = countTodos(rows)
     const attention = rows.filter((r) => {
       const st = statusOf(r.node.session)
       return st === "permission" || st === "question" || st === "error"
     }).length
-
-    const version = `${props.sessionId ?? ""}:${routed.id}:${routed.version ?? 0}:${changed.Version()}:${rows.length}:${todos.length}:${done}:${activeTools.length}`
+    const pct = total ? (done / total) * 100 : 0
+    const version = `${props.sessionId ?? ""}:${routed.id}:${routed.version ?? 0}:${changed.Version()}:${rows.length}:${total}:${done}:${attention}`
 
     return view.Memo("fd-panel", version, () =>
-      ui.col({ w: "full", h: "full", fill: "bg-base", gap: 12, pad: 12 }, [
-        // Header
-        ui.col({ w: "full", gap: 4 }, [
+      ui.col({ w: "full", h: "full", fill: "bg-base", gap: 10, pad: 12 }, [
+        // Summary header card
+        ui.col({ w: "full", gap: 8, pad: 12, radius: 8, fill: "bg-weak", border: "border-weak" }, [
           ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
             ui.text(shortTitle(routed.title, routed.id), {
               size: 13,
@@ -233,107 +315,32 @@ export default plugin.defineWindow((ctx) => {
               variant: attention ? "warning" : "accent",
             }),
           ]),
-          ui.text(
-            `${rows.length} session${rows.length === 1 ? "" : "s"} · ${subagents} subagent${subagents === 1 ? "" : "s"} · ${done}/${todos.length} tasks`,
-            { size: 11, color: "text-weaker" },
-          ),
-        ]),
-
-        // Subagent tree (only this task's branch)
-        ui.col({ w: "full", gap: 6 }, [
-          ui.text("Subagents", { size: 11, weight: "semibold", color: "text-muted" }),
-          ui.virtualList({
-            w: "full",
-            h: Math.min(rows.length * 48 + 4, 260),
-            count: rows.length,
-            estimatedRowHeight: 48,
-            version,
-            rowKey: (i: number) => rows[i].node.session.id,
-            renderRow: (i: number) => {
-              const r = rows[i]
-              const s = r.node.session
-              const kind = statusOf(s)
-              return view.Memo(`fd-row-${s.id}`, `${version}:${s.version ?? 0}`, () =>
-                ui.col(
-                  {
-                    w: "full",
-                    gap: 2,
-                    pl: 8 + Math.min(r.depth, 4) * 14,
-                    pr: 8,
-                    py: 6,
-                    radius: 6,
-                    fill: "surface-1",
-                    hover: "surface-hover",
-                    onPress: view.Handler(() => openSession(s)),
-                  },
-                  [
-                    ui.row({ w: "full", gap: 6, align: "center" }, [
-                      r.depth > 0 ? ui.text("└", { size: 11, color: "text-weaker" }) : null,
-                      ui.text("●", { size: 10, color: STATUS_COLOR[kind] }),
-                      ui.text(shortTitle(s.title, s.id), {
-                        size: 12,
-                        weight: r.depth === 0 ? "semibold" : "regular",
-                        color: kind === "idle" ? "text-weak" : "text-strong",
-                        truncate: true,
-                      }),
-                      ui.badge({ text: STATUS_LABEL[kind], variant: STATUS_BADGE[kind] }),
-                    ]),
-                    ui.text(s.agent ?? (r.depth > 0 ? "subagent" : "session"), {
-                      size: 11,
-                      color: "text-weaker",
-                      pl: r.depth > 0 ? 17 : 0,
-                    }),
-                  ],
-                ),
-              )
-            },
-          }),
-        ]),
-
-        // Active subagent tool calls
-        activeTools.length > 0
-          ? ui.col({ w: "full", gap: 4 }, [
-              ui.text("Running tools", { size: 11, weight: "semibold", color: "text-muted" }),
-              ...activeTools.map((t) =>
-                ui.row({ w: "full", gap: 6, pad: 6, fill: "surface-1", radius: 6 }, [
-                  ui.text("◐", { size: 10, color: "status-info" }),
-                  ui.text(t.label, { size: 11, color: "text-strong", truncate: true }),
+          total > 0
+            ? ui.col({ w: "full", gap: 4 }, [
+                ui.row({ w: "full", gap: 8, justify: "between" }, [
+                  ui.text("Task progress", { size: 10, color: "text-weaker" }),
+                  ui.text(`${done}/${total}`, { size: 10, weight: "semibold", color: "text-weak", tabular: true }),
                 ]),
-              ),
-            ])
-          : null,
-
-        // Task list from todowrite
-        ui.col({ w: "full", gap: 6 }, [
-          ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
-            ui.text("Tasks", { size: 11, weight: "semibold", color: "text-muted" }),
-            todos.length ? ui.badge({ text: `${done}/${todos.length}`, variant: "neutral" }) : null,
-          ]),
-          todos.length === 0
-            ? ui.text("No tasks yet for this session.", { size: 11, color: "text-weaker" })
-            : ui.virtualList({
-                w: "full",
-                h: Math.min(todos.length * 34 + 4, 320),
-                count: todos.length,
-                estimatedRowHeight: 34,
-                version,
-                rowKey: (i: number) => `${i}:${todos[i].status}`,
-                renderRow: (i: number) => {
-                  const t = todos[i]
-                  const ic = todoIcon(t.status)
-                  return view.Memo(`fd-todo-${i}`, `${version}:${t.status}:${t.content}`, () =>
-                    ui.row({ w: "full", gap: 8, pl: 6, pr: 6, py: 5, fill: "surface-1", radius: 6, align: "center" }, [
-                      ui.text(ic.mark, { size: 12, color: ic.color, noWrap: true }),
-                      ui.text(t.content, {
-                        size: 11,
-                        color: t.status === "completed" ? "text-weaker" : "text-strong",
-                        truncate: true,
-                      }),
-                    ]),
-                  )
-                },
-              }),
+                ui.progressBar({ value: pct, max: 100, height: 5, tone: done === total ? "success" : "accent" }),
+              ])
+            : null,
         ]),
+
+        ui.text("Subagents & tasks", { size: 10, weight: "semibold", color: "text-muted" }),
+
+        rows.length === 1 && rows[0].node.todos.length === 0
+          ? ui.col({ w: "full", gap: 4, pad: 16, fill: "surface-1", radius: 8 }, [
+              ui.text("No subagents or tasks yet", { size: 12, color: "text-weak" }),
+              ui.text("They appear here as this session runs.", { size: 11, color: "text-weaker" }),
+            ])
+          : ui.virtualList({
+              w: "full",
+              count: rows.length,
+              estimatedRowHeight: 120,
+              version,
+              rowKey: (i: number) => rows[i].node.session.id,
+              renderRow: (i: number) => card(view, rows[i], version),
+            }),
       ]),
     )
   }
@@ -347,8 +354,9 @@ export default plugin.defineWindow((ctx) => {
     tabTitle: () => {
       const routed = Sessions.Routed()
       if (!routed) return "Flight Deck"
-      const rows = flatten(buildFamily(routed, Sessions.List() ?? []))
-      return `Flight Deck (${Math.max(0, rows.length - 1)})`
+      const rows = flatten([buildFamily(routed, Sessions.List() ?? [], messagesOf)])
+      const { total, done } = countTodos(rows)
+      return total ? `Flight Deck ${done}/${total}` : `Flight Deck (${Math.max(0, rows.length - 1)})`
     },
     render: renderPanel,
     mobile: { title: "Flight Deck", order: 10, kind: "menu" },
@@ -372,7 +380,7 @@ export default plugin.defineWindow((ctx) => {
       view.Memo("fd-launcher", changed.Version(), () =>
         ui.col({ w: "full", gap: 4, pad: 10, fill: "surface-1", radius: 8 }, [
           ui.text("Flight Deck", { size: 12, weight: "semibold", color: "text-strong" }),
-          ui.text("Subagents and task list for the current session.", {
+          ui.text("Subagents and their task lists for the current session.", {
             size: 11,
             color: "text-weaker",
           }),
@@ -383,7 +391,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "open",
     title: "Flight Deck: Toggle panel",
-    description: "Show subagents and tasks for this session",
+    description: "Show subagents and their task lists",
     group: "Flight Deck",
     keywords: "subagents tasks agents todos activity",
     bind: "mod+shift+f",
