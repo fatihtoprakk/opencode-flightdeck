@@ -198,14 +198,22 @@ export default plugin.defineWindow((ctx) => {
     const version = s.version ?? s.messagesVersion ?? 0
     const hit = messageCache.get(s.id)
     if (hit && hit.version === version) return hit.messages
+    // Server.Resource is synchronous inside render and redraws when the GET lands.
+    const res = Server.Resource(`/api/session/${Server.EncodeUri(s.id)}/message`, version)
+    if (res.json && Array.isArray(res.json)) {
+      const messages = res.json as Message[]
+      messageCache.set(s.id, { version, messages })
+      return messages
+    }
     const key = `${s.id}:${version}`
     if (!pending.has(key)) {
       pending.add(key)
       task.spawn(async () => {
         try {
-          const res = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(s.id)}/message`)
-          if (res.ok && Array.isArray(res.json)) {
-            messageCache.set(s.id, { version, messages: res.json as Message[] })
+          const r = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(s.id)}/message`)
+          if (r.ok && Array.isArray(r.json)) {
+            messageCache.set(s.id, { version, messages: r.json as Message[] })
+            Server.Invalidate(`/api/session/${Server.EncodeUri(s.id)}/message`)
             changed.Fire()
           }
         } finally {
@@ -372,6 +380,46 @@ export default plugin.defineWindow((ctx) => {
               ])
             : null,
         ]),
+
+        // Active session's Todo list — mirrors OpenCode's built-in todo popover
+        root.todos.length > 0
+          ? ui.col({ w: "full", gap: 5, pad: 10, radius: 8, fill: "surface-1", border: "border-weak" }, [
+              ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
+                ui.text("Tasks", { size: 11, weight: "semibold", color: "text-strong" }),
+                ui.badge({
+                  text: `${root.todos.filter((t) => t.status === "completed").length}/${root.todos.length}`,
+                  variant: root.todos.every((t) => t.status === "completed") ? "success" : "accent",
+                }),
+              ]),
+              ...root.todos.map((t) => {
+                const ic = todoIcon(t.status)
+                const active = t.status === "in_progress"
+                return ui.row(
+                  {
+                    w: "full",
+                    gap: 8,
+                    align: "center",
+                    px: active ? 6 : 2,
+                    py: 3,
+                    radius: 5,
+                    fill: active ? "accent-subtle" : undefined,
+                  },
+                  [
+                    ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
+                    ui.text(t.content, {
+                      size: 11,
+                      weight: active ? "medium" : "regular",
+                      color: t.status === "completed" ? "text-weaker" : "text-base",
+                      truncate: true,
+                    }),
+                    t.order && t.status === "completed"
+                      ? ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true })
+                      : null,
+                  ],
+                )
+              }),
+            ])
+          : null,
 
         ui.text("Subagents & tasks", { size: 10, weight: "semibold", color: "text-muted" }),
 
