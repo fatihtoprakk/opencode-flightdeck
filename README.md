@@ -13,8 +13,9 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 - **Sequential task tracking**: `todowrite` snapshots are replayed in order, so tasks keep their original order, live `○ → ● → ✓` transitions and completion sequence (`#1`, `#2`, ...)
 - Live status per card: `working`, `permission`, `input`, `error`, `idle`, with a color-coded left accent bar
 - **Summary header**: task title, attention count and overall task progress bar
-- **Token & cost tracking**: each session/subagent card shows cumulative tokens (`in`, `out`, `cache`) and cost when non-zero; header sums the whole task family
+- **Token & cost tracking**: each session/subagent card shows cumulative tokens (`in`, `out`, `cache`) and cost when non-zero; the hero header sums the whole task family in `SUBAGENTS / TASKS / TOKENS` stat tiles
 - **Running tools**: active subagent tool calls
+- **Collapsible cards & sections**: each subagent card, the Tasks block and the Subagents section have a chevron toggle (collapsed state is remembered across restarts)
 - Click any card to focus that subagent session in a tab
 - Accessible from three places:
   - **"+"** button → New tab view / session panel menu
@@ -25,28 +26,17 @@ Built for the **new OpenCode Desktop plugin API** (`gui-experimental`, `plugin.t
 
 ## Screenshot
 
-```
-┌─ opencode / OpenCode Desktop sub agent plugin ── [2 subagents] ─┐
-│ Task progress                                            3/4   │
-│ ███████████████████████████░░░░░░░░░                           │
-└─────────────────────────────────────────────────────────────────┘
-Subagents & tasks
-│ ● Opencode Desktop sub agent plugin          [working]  3/4 tasks
-│   █████████████████████░░░░░
-│   ✓ SSH erişimini doğrula
-│   ✓ Plugin kodunu yaz
-│   ● Tip kontrolü ve yayın
-│   ○ GitHub ve GitLab'a push et
-│   └ ● explore: read-only search              [working]  2/3 tasks
-│       ██████████████░░░░░░░░
-│       ✓ Repo tara
-│       ● Dosyaları oku
-│       ○ Özet çıkar
-```
+![Flight Deck panel](docs/screenshot.png)
+
+The panel shows the active task's hero summary (subagents, tasks and total tokens), its `todowrite` task list (`#1..#n`, `✓ / ● / ○`), and one card per subagent with its own tasks, status and token usage.
 
 ## Install
 
-Add the plugin to your global `~/.config/opencode/opencode.jsonc`:
+Flight Deck is installed **from the repository** — no cloning required.
+
+### 1. Add the plugin
+
+Edit your global `~/.config/opencode/opencode.jsonc` and add the plugin to `plugins`:
 
 ```jsonc
 {
@@ -54,9 +44,35 @@ Add the plugin to your global `~/.config/opencode/opencode.jsonc`:
 }
 ```
 
-Config changes apply live — OpenCode watches config files, so no restart is needed (use `/reload` to force a reload).
+GitLab users can use the mirror instead:
 
-OpenCode Desktop will ask you to enable the plugin the first time it runs; Flight Deck requests **no privileged capabilities**.
+```jsonc
+{
+  "plugins": ["https://gitlab.com/fatihtoprak/opencode-flightdeck.git"]
+}
+```
+
+### 2. Reload
+
+Config changes apply live — OpenCode watches config files, so no restart is needed. Run `/reload` in any session (or press **Reload** in **Settings › Extensions › Plugins**) to load it immediately.
+
+### 3. Open Flight Deck
+
+- Click **`+`** in the right panel → **Flight Deck**
+- or use the command palette → **Flight Deck: Toggle panel**
+- or press **`⌘⇧F`** / type **`/flightdeck`**
+
+OpenCode Desktop asks you to enable a plugin the first time it runs; Flight Deck requests **no privileged capabilities** (read-only UI).
+
+### Update
+
+OpenCode re-fetches the plugin from the repository when you update it; to force a fresh copy, remove the cached folder:
+
+```sh
+rm -rf ~/.cache/opencode/npm/git-opencode-flightdeck-*
+```
+
+then `/reload`.
 
 ### Local development
 
@@ -66,7 +82,7 @@ cd opencode-flightdeck
 opencode-desktop --plugin-dir .
 ```
 
-Or symlink it into `~/.config/opencode/plugins/flightdeck`. Saving a file reloads it in place when the app runs with `--plugin-hot`.
+Saving a file reloads it in place when the app runs with `--plugin-hot`.
 
 Check what the app loaded:
 
@@ -77,7 +93,8 @@ opencode-desktop --plugin-index
 ## How it works
 
 - `Sessions.Routed()` + `Sessions.List()` build only the active task's `parentId` branch.
-- `Server.RequestAsync("GET", "/api/session/:id/message")` reads the session's latest `todowrite` tool state (`metadata.todos` / `input.todos`) and running `task`/`agent` tool calls.
+- `Server.RequestAsync("GET", "/api/session/:id/message")` reads the session's latest `todowrite` tool state (`metadata.todos` / `input.todos`) and running `task`/`agent` tool calls. The API returns `{ data, cursor }` newest-first, so snapshots are replayed oldest → newest.
+- `Server.RequestAsync("GET", "/api/session")` supplies cumulative per-session `tokens` (`input`, `output`, `reasoning`, `cache.read/write`) and `cost` for the token pills and header tiles.
 - `Sessions.Changed`, `Tabs.Changed`, and `Server.OnEvent("session." | "permission." | "message." | "tool.", { allServers: true })` invalidate the memoized render.
 - `view.Memo` + `ui.virtualList` keep idle frames free of JS calls.
 - Clicking a row calls `Tabs.Open({ server, sessionId, focus: true })`.

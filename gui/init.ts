@@ -230,10 +230,20 @@ function countTodos(nodes: Array<{ node: TaskNode; depth: number }>) {
 }
 
 export default plugin.defineWindow((ctx) => {
-  const { Sessions, Server, Layout } = ctx.services
+  const { Sessions, Server, Layout, Store } = ctx.services
   const changed = ctx.CreateSignal()
   const messageCache = new Map<string, { version: number; messages: Message[] }>()
   const pending = new Set<string>()
+
+  // Collapsed cards/sections, persisted across restarts (key: session id or "sec:tasks" / "sec:subagents").
+  const collapsed = Store.Value<{ ids: string[] }>("collapsed", { ids: [] })
+  const isCollapsed = (id: string) => collapsed.Get().ids.includes(id)
+  const toggleCollapsed = (id: string) => {
+    const cur = collapsed.Get().ids
+    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+    collapsed.Set({ ids: next })
+    changed.Fire()
+  }
 
   // Cumulative token/cost per session id, from GET /api/session (one request covers all servers' list).
   let stats = new Map<string, SessionStats>()
@@ -319,6 +329,16 @@ export default plugin.defineWindow((ctx) => {
     return hit?.messages ?? []
   }
 
+  const statTile = (
+    value: string,
+    label: string,
+    color: "text-strong" | "status-info" | "status-success" | "text-weak" | "text-weaker",
+  ) =>
+    ui.col({ grow: 1, gap: 1, pad: 8, radius: 8, fill: "surface-2" }, [
+      ui.text(value, { size: 16, weight: "semibold", color, tabular: true, truncate: true }),
+      ui.text(label, { size: 9, color: "text-weaker", noWrap: true }),
+    ])
+
   const card = (view: any, entry: { node: TaskNode; depth: number }, version: string) => {
     const s = entry.node.session
     const todos = entry.node.todos
@@ -329,115 +349,140 @@ export default plugin.defineWindow((ctx) => {
     const pct = todos.length ? (done / todos.length) * 100 : 0
     const st = stats.get(s.id)
     const tp = tokenParts(st?.tokens)
+    const col = isCollapsed(s.id)
 
     return view.Memo(
       `fd-card-${s.id}`,
-      `${version}:${s.version ?? 0}:${todos.length}:${done}:${tp.total}:${Math.round((st?.cost ?? 0) * 1000)}`,
+      `${version}:${s.version ?? 0}:${todos.length}:${done}:${tp.total}:${Math.round((st?.cost ?? 0) * 1000)}:${col}`,
       () =>
-      ui.col(
-        {
-          w: "full",
-          gap: 6,
-          ml: Math.min(entry.depth, 3) * 12,
-          pad: 10,
-          radius: 8,
-          fill: "surface-1",
-          border: "border-weak",
-          hover: "surface-hover",
-          onPress: view.Handler(() => openSession(s)),
-        },
-        [
-          // Title row + status
-          ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.col({ w: 3, h: 22, radius: 2, fill: accent }),
-            isSub ? ui.text("└", { size: 11, color: "text-weaker" }) : null,
-            ui.text(shortTitle(s.title, s.id), {
-              size: 12,
-              weight: isSub ? "medium" : "semibold",
-              color: kind === "idle" ? "text-weak" : "text-strong",
-              truncate: true,
-            }),
-            ui.badge({ text: STATUS_LABEL[kind], variant: STATUS_BADGE[kind] }),
-          ]),
-
-          // Meta line: agent / model / task count / tokens
-          ui.row({ w: "full", gap: 8, pl: 11, align: "center" }, [
-            ui.text(s.agent ?? (isSub ? "subagent" : "session"), {
-              size: 10,
-              color: "text-weaker",
-              noWrap: true,
-            }),
-            todos.length
-              ? ui.badge({ text: `${done}/${todos.length} tasks`, variant: done === todos.length ? "success" : "neutral" })
-              : null,
-            tp.total > 0
-              ? ui.badge({ text: `${fmtTokens(tp.total)} tok`, variant: "subtle", mono: true })
-              : null,
-            st && st.cost > 0 ? ui.text(`$${st.cost.toFixed(3)}`, { size: 10, color: "text-faint", tabular: true }) : null,
-          ]),
-
-          // Token breakdown
-          tp.total > 0
-            ? ui.text(
-                `in ${fmtTokens(tp.input)} · out ${fmtTokens(tp.output)} · cache ${fmtTokens(tp.cacheRead)}${tp.cacheWrite ? ` · cache write ${fmtTokens(tp.cacheWrite)}` : ""}`,
-                { size: 10, color: "text-faint", pl: 11, truncate: true },
-              )
-            : null,
-
-          // Per-agent progress + todos
-          todos.length > 0
-            ? ui.col({ w: "full", gap: 5, pl: 11, pr: 2 }, [
-                ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
-                  ui.text("Tasks", { size: 10, weight: "semibold", color: "text-muted" }),
-                  ui.text(`${done}/${todos.length}`, {
-                    size: 10,
-                    weight: "semibold",
-                    color: done === todos.length ? "status-success" : "text-weak",
-                    tabular: true,
-                  }),
-                ]),
-                ui.progressBar({ value: pct, max: 100, height: 4, tone: done === todos.length ? "success" : "accent" }),
-                ...todos.map((t) => {
-                  const ic = todoIcon(t.status)
-                  const active = t.status === "in_progress"
-                  return ui.row(
-                    {
-                      w: "full",
-                      gap: 7,
-                      align: "center",
-                      px: active ? 6 : 2,
-                      py: 3,
-                      radius: 5,
-                      fill: active ? "accent-subtle" : undefined,
-                    },
-                    [
-                      ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
-                      ui.text(t.content, {
-                        size: 11,
-                        weight: active ? "medium" : "regular",
-                        color: t.status === "completed" ? "text-weaker" : "text-base",
-                        truncate: true,
-                      }),
-                      ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
-                    ],
-                  )
-                }),
-              ])
-            : null,
-
-          // Active tool calls of this agent
-          entry.node.activeTools.length > 0
-            ? ui.row({ w: "full", gap: 6, pl: 11 }, [
-                ui.text("◐", { size: 10, color: "status-info" }),
-                ui.text(entry.node.activeTools.join(", "), {
-                  size: 10,
-                  color: "status-info",
+        ui.col(
+          {
+            w: "full",
+            gap: 8,
+            ml: Math.min(entry.depth, 3) * 12,
+            pad: 10,
+            radius: 10,
+            fill: "surface-1",
+            border: "border-weak",
+            hover: "surface-hover",
+            onPress: view.Handler(() => openSession(s)),
+          },
+          [
+            // Title row: accent bar, depth marker, title, status badge, collapse toggle
+            ui.row({ w: "full", gap: 8, align: "center" }, [
+              ui.row({ gap: 8, align: "center", grow: 1 }, [
+                ui.col({ w: 3, h: 20, radius: 2, fill: accent }),
+                isSub ? ui.text("└", { size: 11, color: "text-weaker" }) : null,
+                ui.text(shortTitle(s.title, s.id), {
+                  size: 12,
+                  weight: isSub ? "medium" : "semibold",
+                  color: kind === "idle" ? "text-weak" : "text-strong",
                   truncate: true,
                 }),
-              ])
-            : null,
-        ],
-      ),
+              ]),
+              ui.badge({ text: STATUS_LABEL[kind], variant: STATUS_BADGE[kind] }),
+              ui.iconButton({
+                icon: col ? "chevron-right" : "chevron-down",
+                label: col ? "Expand" : "Collapse",
+                variant: "ghost",
+                size: "small",
+                onPress: view.Handler(() => toggleCollapsed(s.id)),
+              }),
+            ]),
+
+            // Meta chips: agent, tasks, prominent tokens pill, cost
+            ui.row({ w: "full", gap: 6, pl: 11, align: "center", wrap: true }, [
+              ui.text(s.agent ?? (isSub ? "subagent" : "session"), {
+                size: 10,
+                color: "text-weaker",
+                noWrap: true,
+              }),
+              todos.length
+                ? ui.badge({
+                    text: `${done}/${todos.length} tasks`,
+                    variant: done === todos.length ? "success" : "neutral",
+                  })
+                : null,
+              tp.total > 0
+                ? ui.row({ gap: 4, align: "center", pad: 3, px: 7, radius: 6, fill: "surface-2" }, [
+                    ui.text(fmtTokens(tp.total), {
+                      size: 11,
+                      weight: "semibold",
+                      mono: true,
+                      color: "text-strong",
+                    }),
+                    ui.text("tokens", { size: 9, color: "text-weaker" }),
+                  ])
+                : null,
+              st && st.cost > 0
+                ? ui.text(`$${st.cost.toFixed(4)}`, { size: 10, color: "text-faint", tabular: true })
+                : null,
+            ]),
+
+            !col && tp.total > 0
+              ? ui.text(
+                  `in ${fmtTokens(tp.input)} · out ${fmtTokens(tp.output)} · cache ${fmtTokens(tp.cacheRead)}${tp.cacheWrite ? ` · write ${fmtTokens(tp.cacheWrite)}` : ""}`,
+                  { size: 10, color: "text-faint", pl: 11, truncate: true },
+                )
+              : null,
+
+            // Per-agent task list
+            !col && todos.length > 0
+              ? ui.col({ w: "full", gap: 5, pl: 11, pr: 2, pt: 2 }, [
+                  ui.row({ w: "full", gap: 6, align: "center", justify: "between" }, [
+                    ui.row({ gap: 5, align: "center" }, [
+                      ui.icon("list", { size: 10, color: "text-muted" }),
+                      ui.text("Tasks", { size: 10, weight: "semibold", color: "text-muted" }),
+                    ]),
+                    ui.text(`${done}/${todos.length}`, {
+                      size: 10,
+                      weight: "semibold",
+                      color: done === todos.length ? "status-success" : "text-weak",
+                      tabular: true,
+                    }),
+                  ]),
+                  ui.progressBar({ value: pct, max: 100, height: 4, tone: done === todos.length ? "success" : "accent" }),
+                  ...todos.map((t) => {
+                    const ic = todoIcon(t.status)
+                    const active = t.status === "in_progress"
+                    return ui.row(
+                      {
+                        w: "full",
+                        gap: 7,
+                        align: "center",
+                        px: active ? 6 : 2,
+                        py: active ? 4 : 2,
+                        radius: 5,
+                        fill: active ? "accent-subtle" : undefined,
+                      },
+                      [
+                        ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
+                        ui.text(t.content, {
+                          size: 11,
+                          weight: active ? "medium" : "regular",
+                          color: t.status === "completed" ? "text-weaker" : "text-base",
+                          truncate: true,
+                        }),
+                        ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
+                      ],
+                    )
+                  }),
+                ])
+              : null,
+
+            // Active tool calls of this agent
+            !col && entry.node.activeTools.length > 0
+              ? ui.row({ w: "full", gap: 6, pl: 11 }, [
+                  ui.text("◐", { size: 10, color: "status-info" }),
+                  ui.text(entry.node.activeTools.join(", "), {
+                    size: 10,
+                    color: "status-info",
+                    truncate: true,
+                  }),
+                ])
+              : null,
+          ],
+        ),
     )
   }
 
@@ -473,15 +518,18 @@ export default plugin.defineWindow((ctx) => {
 
     return view.Memo("fd-panel", version, () =>
       ui.col({ w: "full", h: "full", fill: "bg-base", gap: 10, pad: 12 }, [
-        // Summary header card
-        ui.col({ w: "full", gap: 8, pad: 12, radius: 8, fill: "bg-weak", border: "border-weak" }, [
+        // Hero summary card
+        ui.col({ w: "full", gap: 10, pad: 12, radius: 10, fill: "surface-1", border: "border-weak" }, [
           ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
-            ui.text(shortTitle(routed.title, routed.id), {
-              size: 13,
-              weight: "semibold",
-              color: "text-strong",
-              truncate: true,
-            }),
+            ui.row({ gap: 6, align: "center", grow: 1 }, [
+              ui.icon("terminal", { size: 14, color: "text-muted" }),
+              ui.text(shortTitle(routed.title, routed.id), {
+                size: 13,
+                weight: "semibold",
+                color: "text-strong",
+                truncate: true,
+              }),
+            ]),
             ui.badge({
               text: attention
                 ? `${attention} attention`
@@ -489,81 +537,113 @@ export default plugin.defineWindow((ctx) => {
               variant: attention ? "warning" : "accent",
             }),
           ]),
+
+          // Stat tiles
+          ui.row({ w: "full", gap: 8 }, [
+            statTile(String(subagents), "SUBAGENTS", subagents ? "status-info" : "text-weak"),
+            statTile(
+              total ? `${done}/${total}` : "0",
+              "TASKS",
+              total && done === total ? "status-success" : total ? "text-strong" : "text-weak",
+            ),
+            statTile(
+              totalTokens ? fmtTokens(totalTokens) : "0",
+              totalCost > 0 ? `TOKENS · $${totalCost.toFixed(3)}` : "TOKENS",
+              totalTokens ? "text-strong" : "text-weak",
+            ),
+          ]),
+
           total > 0
             ? ui.col({ w: "full", gap: 4 }, [
                 ui.row({ w: "full", gap: 8, justify: "between" }, [
                   ui.text("Task progress", { size: 10, color: "text-weaker" }),
-                  ui.text(`${done}/${total}`, { size: 10, weight: "semibold", color: "text-weak", tabular: true }),
+                  ui.text(`${Math.round(pct)}%`, { size: 10, weight: "semibold", color: "text-weak", tabular: true }),
                 ]),
                 ui.progressBar({ value: pct, max: 100, height: 5, tone: done === total ? "success" : "accent" }),
               ])
             : null,
-          totalTokens > 0
-            ? ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
-                ui.row({ gap: 6, align: "center" }, [
-                  ui.text("Tokens burned", { size: 10, color: "text-weaker" }),
-                  ui.badge({ text: fmtTokens(totalTokens), variant: "subtle", mono: true }),
-                ]),
-                totalCost > 0
-                  ? ui.text(`$${totalCost.toFixed(4)}`, { size: 10, color: "text-faint", tabular: true })
-                  : null,
-              ])
-            : null,
         ]),
 
-        // Active session's Todo list — mirrors OpenCode's built-in todo popover
+        // Active session's Todo list
         root.todos.length > 0
-          ? ui.col({ w: "full", gap: 5, pad: 10, radius: 8, fill: "surface-1", border: "border-weak" }, [
-              ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, [
-                ui.text("Tasks", { size: 11, weight: "semibold", color: "text-strong" }),
+          ? ui.col({ w: "full", gap: 6, pad: 10, radius: 10, fill: "surface-1", border: "border-weak" }, [
+              ui.row({ w: "full", gap: 6, align: "center" }, [
+                ui.row({ gap: 6, align: "center", grow: 1 }, [
+                  ui.icon("list", { size: 12, color: "text-muted" }),
+                  ui.text("Tasks", { size: 12, weight: "semibold", color: "text-strong" }),
+                ]),
                 ui.badge({
                   text: `${root.todos.filter((t) => t.status === "completed").length}/${root.todos.length}`,
                   variant: root.todos.every((t) => t.status === "completed") ? "success" : "accent",
                 }),
+                ui.iconButton({
+                  icon: isCollapsed("sec:tasks") ? "chevron-right" : "chevron-down",
+                  label: isCollapsed("sec:tasks") ? "Expand tasks" : "Collapse tasks",
+                  variant: "ghost",
+                  size: "small",
+                  onPress: view.Handler(() => toggleCollapsed("sec:tasks")),
+                }),
               ]),
-              ...root.todos.map((t) => {
-                const ic = todoIcon(t.status)
-                const active = t.status === "in_progress"
-                return ui.row(
-                  {
-                    w: "full",
-                    gap: 8,
-                    align: "center",
-                    px: active ? 6 : 2,
-                    py: 3,
-                    radius: 5,
-                    fill: active ? "accent-subtle" : undefined,
-                  },
-                  [
-                    ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
-                    ui.text(t.content, {
-                      size: 11,
-                      weight: active ? "medium" : "regular",
-                      color: t.status === "completed" ? "text-weaker" : "text-base",
-                      truncate: true,
-                    }),
-                    ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
-                  ],
-                )
-              }),
+              ...(isCollapsed("sec:tasks")
+                ? []
+                : root.todos.map((t) => {
+                    const ic = todoIcon(t.status)
+                    const active = t.status === "in_progress"
+                    return ui.row(
+                      {
+                        w: "full",
+                        gap: 8,
+                        align: "center",
+                        px: active ? 7 : 2,
+                        py: active ? 4 : 3,
+                        radius: 6,
+                        fill: active ? "accent-subtle" : undefined,
+                      },
+                      [
+                        ui.text(ic.mark, { size: 11, color: ic.color, noWrap: true }),
+                        ui.text(t.content, {
+                          size: 11,
+                          weight: active ? "medium" : "regular",
+                          color: t.status === "completed" ? "text-weaker" : "text-base",
+                          truncate: true,
+                        }),
+                        ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
+                      ],
+                    )
+                  })),
             ])
           : null,
 
-        ui.text("Subagents & tasks", { size: 10, weight: "semibold", color: "text-muted" }),
+        // Subagents section header
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.icon("bot", { size: 12, color: "text-muted" }),
+          ui.text("Subagents", { size: 12, weight: "semibold", color: "text-muted" }),
+          ui.badge({ text: String(subagents), variant: "neutral" }),
+          ui.col({ grow: 1 }),
+          ui.iconButton({
+            icon: isCollapsed("sec:subagents") ? "chevron-right" : "chevron-down",
+            label: isCollapsed("sec:subagents") ? "Expand subagents" : "Collapse subagents",
+            variant: "ghost",
+            size: "small",
+            onPress: view.Handler(() => toggleCollapsed("sec:subagents")),
+          }),
+        ]),
 
-        rows.length === 1 && rows[0].node.todos.length === 0
-          ? ui.col({ w: "full", gap: 4, pad: 16, fill: "surface-1", radius: 8 }, [
-              ui.text("No subagents or tasks yet", { size: 12, color: "text-weak" }),
-              ui.text("They appear here as this session runs.", { size: 11, color: "text-weaker" }),
-            ])
-          : ui.virtualList({
-              w: "full",
-              count: rows.length,
-              estimatedRowHeight: 120,
-              version,
-              rowKey: (i: number) => rows[i].node.session.id,
-              renderRow: (i: number) => card(view, rows[i], version),
-            }),
+        isCollapsed("sec:subagents")
+          ? null
+          : rows.length === 1 && rows[0].node.todos.length === 0
+            ? ui.col({ w: "full", gap: 4, pad: 16, fill: "surface-1", radius: 10 }, [
+                ui.text("No subagents or tasks yet", { size: 12, color: "text-weak" }),
+                ui.text("They appear here as this session runs.", { size: 11, color: "text-weaker" }),
+              ])
+            : ui.virtualList({
+                w: "full",
+                count: rows.length,
+                estimatedRowHeight: 140,
+                version,
+                rowKey: (i: number) => rows[i].node.session.id,
+                renderRow: (i: number) => card(view, rows[i], version),
+              }),
       ]),
     )
   }
