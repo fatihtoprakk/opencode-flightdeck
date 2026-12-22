@@ -129,17 +129,43 @@ function parseMessages(messages: Message[]) {
 }
 
 function buildFamily(routed: Session, all: Session[], messagesOf: (s: Session) => Message[]): TaskNode {
+  // Only collect sessions in the routed session's family (ancestors + descendants).
+  // Never fetch messages for the whole session list.
+  const bySession = new Map<string, Session>()
+  for (const s of all) bySession.set(s.id, s)
+  bySession.set(routed.id, routed)
+
+  const family = new Map<string, Session>()
+  family.set(routed.id, routed)
+
+  // Walk up ancestors
+  let cur = routed
+  const upSeen = new Set<string>([routed.id])
+  while (cur.parentId && bySession.has(cur.parentId) && !upSeen.has(cur.parentId)) {
+    upSeen.add(cur.parentId)
+    const p = bySession.get(cur.parentId)!
+    family.set(p.id, p)
+    cur = p
+  }
+
+  // Walk down descendants
+  let added = true
+  while (added) {
+    added = false
+    for (const s of all) {
+      if (s.parentId && family.has(s.parentId) && !family.has(s.id)) {
+        family.set(s.id, s)
+        added = true
+      }
+    }
+  }
+
   const byId = new Map<string, TaskNode>()
-  for (const s of all) {
+  for (const s of family.values()) {
     const { todos, activeTools } = parseMessages(messagesOf(s))
     byId.set(s.id, { session: s, children: [], todos, activeTools })
   }
-  const root = byId.get(routed.id) ?? {
-    session: routed,
-    children: [],
-    ...parseMessages(messagesOf(routed)),
-  }
-  byId.set(routed.id, root)
+  const root = byId.get(routed.id)!
 
   for (const node of byId.values()) {
     if (node === root) continue
@@ -198,13 +224,6 @@ export default plugin.defineWindow((ctx) => {
     const version = s.version ?? s.messagesVersion ?? 0
     const hit = messageCache.get(s.id)
     if (hit && hit.version === version) return hit.messages
-    // Server.Resource is synchronous inside render and redraws when the GET lands.
-    const res = Server.Resource(`/api/session/${Server.EncodeUri(s.id)}/message`, version)
-    if (res.json && Array.isArray(res.json)) {
-      const messages = res.json as Message[]
-      messageCache.set(s.id, { version, messages })
-      return messages
-    }
     const key = `${s.id}:${version}`
     if (!pending.has(key)) {
       pending.add(key)
@@ -212,8 +231,11 @@ export default plugin.defineWindow((ctx) => {
         try {
           const r = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(s.id)}/message`)
           if (r.ok && Array.isArray(r.json)) {
+            if (messageCache.size > 24) {
+              const oldest = messageCache.keys().next().value
+              if (oldest) messageCache.delete(oldest)
+            }
             messageCache.set(s.id, { version, messages: r.json as Message[] })
-            Server.Invalidate(`/api/session/${Server.EncodeUri(s.id)}/message`)
             changed.Fire()
           }
         } finally {
