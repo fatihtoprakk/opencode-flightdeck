@@ -1,6 +1,6 @@
 {
   "name": "opencode-flightdeck",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "description": "Live mission control for OpenCode Desktop sessions and subagents",
   "type": "module",
   "license": "MIT",

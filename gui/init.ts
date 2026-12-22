@@ -33,6 +33,7 @@ type ToolContent = {
 
 type Message = {
   id: string
+  time?: { created?: number }
   content?: ToolContent[]
 }
 
@@ -92,14 +93,17 @@ function todoIcon(status: string): { mark: string; color: "status-success" | "st
 type TodoEntry = Todo & { order?: number }
 
 function parseMessages(messages: Message[]) {
-  // todowrite rewrites the whole list on every call. Replay snapshots in order
+  // todowrite rewrites the whole list on every call. Replay snapshots oldest -> newest
   // so each task keeps its first-seen position, latest status, and completion order.
+  // The API returns messages newest first, so sort ascending by created time.
+  const ordered = [...(messages ?? [])].sort(
+    (a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0),
+  )
   const order: string[] = []
-  const latest = new Map<string, TodoEntry>()
-  let completedCount = 0
+  const latest = new Map<string, Todo>()
   const activeTools: string[] = []
 
-  for (const m of messages ?? []) {
+  for (const m of ordered) {
     for (const c of m.content ?? []) {
       if (c.type !== "tool") continue
       const name = c.name ?? ""
@@ -108,12 +112,8 @@ function parseMessages(messages: Message[]) {
         const list = st?.metadata?.todos ?? st?.input?.todos
         if (Array.isArray(list)) {
           for (const t of list) {
-            const key = t.content
-            if (!latest.has(key)) order.push(key)
-            const prev = latest.get(key)
-            const justCompleted = prev && prev.status !== "completed" && t.status === "completed"
-            const seq = justCompleted ? ++completedCount : prev?.order
-            latest.set(key, { ...t, order: seq })
+            if (!latest.has(t.content)) order.push(t.content)
+            latest.set(t.content, { content: t.content, status: t.status })
           }
         }
       }
@@ -122,10 +122,8 @@ function parseMessages(messages: Message[]) {
       }
     }
   }
-  return {
-    todos: order.map((k) => latest.get(k)!),
-    activeTools,
-  }
+  const todos: Todo[] = order.map((k, i) => ({ ...latest.get(k)!, order: i + 1 }))
+  return { todos, activeTools }
 }
 
 function buildFamily(routed: Session, all: Session[], messagesOf: (s: Session) => Message[]): TaskNode {
@@ -230,12 +228,19 @@ export default plugin.defineWindow((ctx) => {
       task.spawn(async () => {
         try {
           const r = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(s.id)}/message`)
-          if (r.ok && Array.isArray(r.json)) {
+          const list = r.ok
+            ? Array.isArray(r.json)
+              ? r.json
+              : Array.isArray(r.json?.data)
+                ? r.json.data
+                : null
+            : null
+          if (list) {
             if (messageCache.size > 24) {
               const oldest = messageCache.keys().next().value
               if (oldest) messageCache.delete(oldest)
             }
-            messageCache.set(s.id, { version, messages: r.json as Message[] })
+            messageCache.set(s.id, { version, messages: list as Message[] })
             changed.Fire()
           }
         } finally {
@@ -328,9 +333,7 @@ export default plugin.defineWindow((ctx) => {
                         color: t.status === "completed" ? "text-weaker" : "text-base",
                         truncate: true,
                       }),
-                      t.order && t.status === "completed"
-                        ? ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true })
-                        : null,
+                      ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
                     ],
                   )
                 }),
@@ -434,9 +437,7 @@ export default plugin.defineWindow((ctx) => {
                       color: t.status === "completed" ? "text-weaker" : "text-base",
                       truncate: true,
                     }),
-                    t.order && t.status === "completed"
-                      ? ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true })
-                      : null,
+                    ui.text(`#${t.order}`, { size: 10, color: "text-faint", noWrap: true }),
                   ],
                 )
               }),
