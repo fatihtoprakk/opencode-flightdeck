@@ -18,7 +18,12 @@
     "gui",
     "subagents",
     "tasks",
-    "sidebar"
+    "sidebar",
+    "opencode-plugin",
+    "ai-agents",
+    "developer-tools",
+    "productivity",
+    "typescript"
   ],
   "exports": {
     "./gui-experimental": "./gui/plugin.toml"
